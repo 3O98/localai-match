@@ -5,6 +5,7 @@ import {
   Cpu,
   Flame,
   Image as ImageIcon,
+  Link,
   Moon,
   RefreshCw,
   Scale,
@@ -109,6 +110,7 @@ export function LocalAiDashboard({
     useState<UncensoredFilter>("all");
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [formattedSyncTime, setFormattedSyncTime] =
     useState<string>("Curated baseline");
   const [ollamaStatus, setOllamaStatus] = useState<{
@@ -118,7 +120,7 @@ export function LocalAiDashboard({
     tags: string[];
   }>({ checked: false, connected: false, isCloudHost: false, tags: [] });
 
-  // Hydrate theme & saved profile on client mount
+  // Hydrate theme & saved profile on client mount; also parse URL share params
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
@@ -128,6 +130,81 @@ export function LocalAiDashboard({
       } else {
         document.documentElement.classList.add("dark");
       }
+
+      // --- URL share-param parsing (takes precedence over localStorage) ---
+      const sp = new URLSearchParams(window.location.search);
+      const urlMode = sp.get("mode") as ModalityMode | null;
+      const urlVendorRaw = sp.get("vendor");
+      const urlVramRaw = sp.get("vram");
+      const urlRamRaw = sp.get("ram");
+      const urlUseCase = sp.get("useCase");
+      const urlPriorityRaw = sp.get("priority");
+
+      const validModes: ModalityMode[] = ["text", "image", "video"];
+      const hasValidParams =
+        (urlMode && validModes.includes(urlMode)) ||
+        urlVendorRaw !== null ||
+        urlVramRaw !== null ||
+        urlRamRaw !== null;
+
+      if (hasValidParams) {
+        // Parse vendor
+        const vendorMap: Record<string, HardwareProfile["accelerator"]> = {
+          nvidia: "nvidia_cuda",
+          amd: "amd_rocm",
+          apple: "apple_silicon",
+          intel: "intel_cpu",
+        };
+        const accelerator = urlVendorRaw
+          ? (vendorMap[urlVendorRaw] ?? DEFAULT_HARDWARE.accelerator)
+          : DEFAULT_HARDWARE.accelerator;
+
+        // Parse VRAM & RAM (clamped)
+        const vramGb = urlVramRaw
+          ? Math.max(4, Math.min(512, Number(urlVramRaw) || DEFAULT_HARDWARE.vramGb))
+          : DEFAULT_HARDWARE.vramGb;
+        const systemRamGb = urlRamRaw
+          ? Math.max(8, Math.min(1024, Number(urlRamRaw) || DEFAULT_HARDWARE.systemRamGb))
+          : DEFAULT_HARDWARE.systemRamGb;
+
+        // Parse priority
+        const priorityMap: Record<string, RankingPriority> = {
+          intelligence: "max_intelligence",
+          speed: "max_speed",
+          balanced: "balanced",
+        };
+        const rankingPriorityFromUrl: RankingPriority = urlPriorityRaw
+          ? (priorityMap[urlPriorityRaw] ?? "balanced")
+          : "balanced";
+
+        const parsedMode: ModalityMode =
+          urlMode && validModes.includes(urlMode) ? urlMode : "text";
+
+        setModality(parsedMode);
+        setHardware((prev) => ({
+          ...prev,
+          accelerator,
+          vramGb,
+          systemRamGb,
+        }));
+        setRankingPriority(rankingPriorityFromUrl);
+
+        // Parse useCase per modality
+        if (urlUseCase) {
+          if (parsedMode === "text") {
+            setTextUseCase(urlUseCase as UseCaseKey);
+          } else if (parsedMode === "image") {
+            setImageUseCase(urlUseCase as ImageUseCaseKey);
+          } else {
+            setVideoUseCase(urlUseCase as VideoUseCaseKey);
+          }
+        }
+
+        // Skip onboarding when URL params are present
+        setViewMode("dashboard");
+        return;
+      }
+      // --- End URL param parsing ---
 
       const rawProfile = localStorage.getItem(PROFILE_STORAGE_KEY);
       if (rawProfile) {
@@ -176,6 +253,55 @@ export function LocalAiDashboard({
           rankingPriority,
         })
       );
+    } catch {
+      // Non-fatal
+    }
+  }, [
+    viewMode,
+    modality,
+    hardware,
+    textUseCase,
+    imageUseCase,
+    videoUseCase,
+    rankingPriority,
+  ]);
+
+  // Sync URL query params whenever dashboard state changes
+  useEffect(() => {
+    if (viewMode !== "dashboard") return;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("mode", modality);
+      const vendorKey =
+        hardware.accelerator === "nvidia_cuda"
+          ? "nvidia"
+          : hardware.accelerator === "amd_rocm"
+            ? "amd"
+            : hardware.accelerator === "apple_silicon"
+              ? "apple"
+              : "intel";
+      url.searchParams.set("vendor", vendorKey);
+      url.searchParams.set("vram", String(hardware.vramGb));
+      if (hardware.accelerator !== "apple_silicon") {
+        url.searchParams.set("ram", String(hardware.systemRamGb));
+      } else {
+        url.searchParams.delete("ram");
+      }
+      const uc =
+        modality === "text"
+          ? textUseCase
+          : modality === "image"
+            ? imageUseCase
+            : videoUseCase;
+      url.searchParams.set("useCase", uc);
+      const prio =
+        rankingPriority === "max_intelligence"
+          ? "intelligence"
+          : rankingPriority === "max_speed"
+            ? "speed"
+            : "balanced";
+      url.searchParams.set("priority", prio);
+      window.history.replaceState(null, "", url.toString());
     } catch {
       // Non-fatal
     }
@@ -546,6 +672,25 @@ export function LocalAiDashboard({
             >
               <Sliders className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
               <span>Change PC / Setup Wizard</span>
+            </button>
+
+            {/* Share Rig button */}
+            <button
+              type="button"
+              data-testid="share-rig-btn"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(window.location.href);
+                } catch {
+                  // Fallback: ignore clipboard errors
+                }
+                setShareCopied(true);
+                setTimeout(() => setShareCopied(false), 2000);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              <Link className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span>{shareCopied ? "Link Copied!" : "Share Rig"}</span>
             </button>
 
             <div
