@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://localai-match.vercel.app"),
   title: "LocalAI Match — Hardware-Aware Local LLM Finder & Comparator",
   description:
     "Find the smartest open-weight local AI model your PC or Mac can run. Calculates exact VRAM, quantization (Q8_0 to IQ3_XS), KV cache headroom, MoE decode speeds, and syncs live Hugging Face GGUF releases.",
