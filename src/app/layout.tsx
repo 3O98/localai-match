@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
+const SITE_TITLE = "LocalAI Match — Find the Best Local AI for Your PC";
+const SOCIAL_DESCRIPTION =
+  "Pick your GPU specs to find the smartest local GGUF & Ollama models your PC can run.";
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://localai-match.vercel.app"),
-  title: "LocalAI Match — Hardware-Aware Local LLM Finder & Comparator",
+  title: SITE_TITLE,
   description:
-    "Find the smartest open-weight local AI model your PC or Mac can run. Calculates exact VRAM, quantization (Q8_0 to IQ3_XS), KV cache headroom, MoE decode speeds, and syncs live Hugging Face GGUF releases.",
+    "Match your GPU VRAM and RAM to the best local GGUF and Ollama models with real-time speed estimates, quantization picks, and one-click commands.",
   keywords: [
     "Local LLM",
     "VRAM Calculator",
@@ -20,18 +24,16 @@ export const metadata: Metadata = {
     "Model Comparator",
   ],
   openGraph: {
-    title: "LocalAI Match — Hardware-Aware Local LLM Finder & Comparator",
-    description:
-      "Compare top open-weight local AI models with real-time Hugging Face GGUF updates, exact VRAM & KV cache fit math, and one-click Ollama / llama.cpp commands.",
+    title: SITE_TITLE,
+    description: SOCIAL_DESCRIPTION,
     type: "website",
     siteName: "LocalAI Match",
     locale: "en_US",
   },
   twitter: {
     card: "summary_large_image",
-    title: "LocalAI Match — Hardware-Aware Local LLM Finder & Comparator",
-    description:
-      "Pick your GPU/Mac hardware and workload to find the fastest, smartest local LLM your rig can run.",
+    title: SITE_TITLE,
+    description: SOCIAL_DESCRIPTION,
   },
 };
 
