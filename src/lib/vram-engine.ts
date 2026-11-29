@@ -255,6 +255,9 @@ export function getMemoryBudgets(hardware: HardwareProfile): {
   if (!hardware.customBandwidthGbS && hardware.accelerator === "amd_rocm") {
     baseBandwidth *= 0.85;
   }
+  if (!hardware.customBandwidthGbS && hardware.accelerator === "intel_cpu") {
+    baseBandwidth = hardware.vramGb >= 12 ? 320 : 85;
+  }
   if (effectiveGpuCount > 1) {
     baseBandwidth *= 1.35;
   }

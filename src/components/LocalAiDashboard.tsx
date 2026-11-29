@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Cpu,
   Flame,
+  Image as ImageIcon,
   Moon,
   RefreshCw,
   Scale,
@@ -12,19 +13,26 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  Video,
 } from "lucide-react";
 import {
   ArchitectureType,
   HardwareProfile,
+  ImageUseCaseKey,
+  ModalityMode,
   ModelEntry,
   RankingPriority,
   SyncMetadata,
   UncensoredFilter,
   UseCaseKey,
+  VideoUseCaseKey,
 } from "@/types/models";
+import { MEDIA_MODELS } from "@/data/media-models";
 import { scoreAndExplainModel } from "@/lib/vram-engine";
+import { evaluateMediaModel } from "@/lib/media-engine";
 import { HardwarePanel } from "./HardwarePanel";
 import { ModelCard } from "./ModelCard";
+import { MediaCard } from "./MediaCard";
 import { CompareView } from "./CompareView";
 import { NewReleasesFeed } from "./NewReleasesFeed";
 import { OnboardingWizard } from "./OnboardingWizard";
@@ -83,16 +91,22 @@ export function LocalAiDashboard({
   const [meta, setMeta] = useState<SyncMetadata>(initialMeta);
   const [viewMode, setViewMode] = useState<ViewMode>("checking");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+
+  const [modality, setModality] = useState<ModalityMode>("text");
   const [hardware, setHardware] = useState<HardwareProfile>(DEFAULT_HARDWARE);
-  const [useCase, setUseCase] = useState<UseCaseKey>("coding");
+  const [textUseCase, setTextUseCase] = useState<UseCaseKey>("coding");
+  const [imageUseCase, setImageUseCase] =
+    useState<ImageUseCaseKey>("photorealism");
+  const [videoUseCase, setVideoUseCase] = useState<VideoUseCaseKey>("t2v");
+  const [rankingPriority, setRankingPriority] =
+    useState<RankingPriority>("balanced");
+
   const [activeTab, setActiveTab] = useState<ActiveTab>("recommended");
   const [searchQuery, setSearchQuery] = useState("");
   const [archFilter, setArchFilter] = useState<ArchFilter>("all");
   const [fitFilter, setFitFilter] = useState<FitFilter>("all");
   const [uncensoredFilter, setUncensoredFilter] =
     useState<UncensoredFilter>("all");
-  const [rankingPriority, setRankingPriority] =
-    useState<RankingPriority>("balanced");
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [formattedSyncTime, setFormattedSyncTime] =
@@ -104,7 +118,7 @@ export function LocalAiDashboard({
     tags: string[];
   }>({ checked: false, connected: false, isCloudHost: false, tags: [] });
 
-  // Hydrate theme & saved hardware profile on client mount
+  // Hydrate theme & saved profile on client mount
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
@@ -118,17 +132,25 @@ export function LocalAiDashboard({
       const rawProfile = localStorage.getItem(PROFILE_STORAGE_KEY);
       if (rawProfile) {
         const parsed = JSON.parse(rawProfile) as {
+          modality?: ModalityMode;
           hardware?: HardwareProfile;
           useCase?: UseCaseKey;
+          textUseCase?: UseCaseKey;
+          imageUseCase?: ImageUseCaseKey;
+          videoUseCase?: VideoUseCaseKey;
           rankingPriority?: RankingPriority;
         };
+        if (parsed.modality) setModality(parsed.modality);
         if (parsed.hardware && typeof parsed.hardware.vramGb === "number") {
           setHardware({
             ...DEFAULT_HARDWARE,
             ...parsed.hardware,
           });
         }
-        if (parsed.useCase) setUseCase(parsed.useCase);
+        if (parsed.textUseCase) setTextUseCase(parsed.textUseCase);
+        else if (parsed.useCase) setTextUseCase(parsed.useCase);
+        if (parsed.imageUseCase) setImageUseCase(parsed.imageUseCase);
+        if (parsed.videoUseCase) setVideoUseCase(parsed.videoUseCase);
         if (parsed.rankingPriority) setRankingPriority(parsed.rankingPriority);
         setViewMode("dashboard");
       } else {
@@ -145,12 +167,27 @@ export function LocalAiDashboard({
     try {
       localStorage.setItem(
         PROFILE_STORAGE_KEY,
-        JSON.stringify({ hardware, useCase, rankingPriority })
+        JSON.stringify({
+          modality,
+          hardware,
+          textUseCase,
+          imageUseCase,
+          videoUseCase,
+          rankingPriority,
+        })
       );
     } catch {
-      // Non-fatal in private browsing
+      // Non-fatal
     }
-  }, [viewMode, hardware, useCase, rankingPriority]);
+  }, [
+    viewMode,
+    modality,
+    hardware,
+    textUseCase,
+    imageUseCase,
+    videoUseCase,
+    rankingPriority,
+  ]);
 
   function toggleTheme() {
     const next = theme === "dark" ? "light" : "dark";
@@ -164,13 +201,20 @@ export function LocalAiDashboard({
   }
 
   function handleCompleteOnboarding(result: {
+    modality: ModalityMode;
     hardware: HardwareProfile;
-    useCase: UseCaseKey;
+    textUseCase: UseCaseKey;
+    imageUseCase: ImageUseCaseKey;
+    videoUseCase: VideoUseCaseKey;
     rankingPriority: RankingPriority;
   }) {
+    setModality(result.modality);
     setHardware(result.hardware);
-    setUseCase(result.useCase);
+    setTextUseCase(result.textUseCase);
+    setImageUseCase(result.imageUseCase);
+    setVideoUseCase(result.videoUseCase);
     setRankingPriority(result.rankingPriority);
+    setActiveTab("recommended");
     try {
       localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(result));
     } catch {
@@ -183,7 +227,14 @@ export function LocalAiDashboard({
     try {
       localStorage.setItem(
         PROFILE_STORAGE_KEY,
-        JSON.stringify({ hardware, useCase, rankingPriority })
+        JSON.stringify({
+          modality,
+          hardware,
+          textUseCase,
+          imageUseCase,
+          videoUseCase,
+          rankingPriority,
+        })
       );
     } catch {
       // Non-fatal
@@ -191,6 +242,7 @@ export function LocalAiDashboard({
     setViewMode("dashboard");
   }
 
+  // Cloud-safe Ollama status check
   useEffect(() => {
     let active = true;
     const hostname = window.location.hostname;
@@ -295,9 +347,12 @@ export function LocalAiDashboard({
     }
   }
 
+  // Text / LLM evaluation
   const evaluatedAll = useMemo(() => {
     return models
-      .map((m) => scoreAndExplainModel(m, hardware, useCase, rankingPriority))
+      .map((m) =>
+        scoreAndExplainModel(m, hardware, textUseCase, rankingPriority)
+      )
       .sort((a, b) => {
         if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
         if (rankingPriority === "max_intelligence") {
@@ -309,7 +364,7 @@ export function LocalAiDashboard({
         }
         return b.fit.estimatedTokPerSec - a.fit.estimatedTokPerSec;
       });
-  }, [models, hardware, useCase, rankingPriority]);
+  }, [models, hardware, textUseCase, rankingPriority]);
 
   const filteredRecommendations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -343,6 +398,48 @@ export function LocalAiDashboard({
     uncensoredFilter,
     searchQuery,
   ]);
+
+  // Image / Video Media evaluation
+  const evaluatedMediaAll = useMemo(() => {
+    if (modality === "text") return [];
+    const activeUseCase = modality === "image" ? imageUseCase : videoUseCase;
+    return MEDIA_MODELS.filter((m) => m.modality === modality)
+      .map((m) =>
+        evaluateMediaModel(m, hardware, activeUseCase, rankingPriority)
+      )
+      .sort((a, b) => {
+        if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+        return a.estimatedSec - b.estimatedSec;
+      });
+  }, [modality, hardware, imageUseCase, videoUseCase, rankingPriority]);
+
+  const filteredMedia = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return evaluatedMediaAll.filter((item) => {
+      if (
+        fitFilter === "full_gpu" &&
+        item.status !== "fits_vram" &&
+        item.status !== "tight_fit"
+      ) {
+        return false;
+      }
+      if (fitFilter === "runnable" && item.status === "too_heavy") {
+        return false;
+      }
+      if (uncensoredFilter === "standard" && item.model.isUncensored) {
+        return false;
+      }
+      if (uncensoredFilter === "uncensored" && !item.model.isUncensored) {
+        return false;
+      }
+      if (q) {
+        const hay =
+          `${item.model.name} ${item.model.provider} ${item.model.tags.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [evaluatedMediaAll, fitFilter, uncensoredFilter, searchQuery]);
 
   const installedModelIds = useMemo(() => {
     const ids = new Set<string>();
@@ -384,6 +481,13 @@ export function LocalAiDashboard({
     (e) => e.fit.status === "partial_offload"
   ).length;
 
+  const mediaFitsCount = evaluatedMediaAll.filter(
+    (e) => e.status === "fits_vram" || e.status === "tight_fit"
+  ).length;
+  const mediaOffloadCount = evaluatedMediaAll.filter(
+    (e) => e.status === "ram_offload"
+  ).length;
+
   if (viewMode === "checking") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-50 bg-tech-grid dark:bg-[#09090b]">
@@ -398,8 +502,11 @@ export function LocalAiDashboard({
   if (viewMode === "onboarding") {
     return (
       <OnboardingWizard
+        initialModality={modality}
         initialHardware={hardware}
-        initialUseCase={useCase}
+        initialTextUseCase={textUseCase}
+        initialImageUseCase={imageUseCase}
+        initialVideoUseCase={videoUseCase}
         initialPriority={rankingPriority}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -473,39 +580,43 @@ export function LocalAiDashboard({
               </span>
             </div>
 
-            <div
-              data-testid="last-synced-badge"
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  meta.sourceStatus === "live"
-                    ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)] dark:bg-emerald-400"
-                    : meta.sourceStatus === "baseline_fallback"
-                      ? "bg-amber-500 dark:bg-amber-400"
-                      : "bg-cyan-500 dark:bg-cyan-400"
-                }`}
-              />
-              <span className="text-zinc-500 dark:text-zinc-400">
-                Last synced:
-              </span>
-              <span className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
-                {formattedSyncTime}
-              </span>
-            </div>
+            {modality === "text" && (
+              <>
+                <div
+                  data-testid="last-synced-badge"
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-950"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      meta.sourceStatus === "live"
+                        ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)] dark:bg-emerald-400"
+                        : meta.sourceStatus === "baseline_fallback"
+                          ? "bg-amber-500 dark:bg-amber-400"
+                          : "bg-cyan-500 dark:bg-cyan-400"
+                    }`}
+                  />
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    Last synced:
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
+                    {formattedSyncTime}
+                  </span>
+                </div>
 
-            <button
-              type="button"
-              data-testid="refresh-models-btn"
-              onClick={handleRefreshModels}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-70"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
-              />
-              {isSyncing ? "Syncing..." : "Refresh Models"}
-            </button>
+                <button
+                  type="button"
+                  data-testid="refresh-models-btn"
+                  onClick={handleRefreshModels}
+                  disabled={isSyncing}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-70"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
+                  />
+                  {isSyncing ? "Syncing..." : "Refresh Models"}
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -530,224 +641,343 @@ export function LocalAiDashboard({
 
       {/* Main Single-Column Dashboard Container */}
       <main className="mx-auto max-w-[1280px] space-y-4 px-4 py-5 sm:px-6">
-        {/* Compact Quick Setup Bar + Expandable Advanced Rig Tuning */}
+        {/* Compact Quick Setup Bar + Modality Switcher + GPU Vendor */}
         <HardwarePanel
+          modality={modality}
           hardware={hardware}
-          useCase={useCase}
+          textUseCase={textUseCase}
+          imageUseCase={imageUseCase}
+          videoUseCase={videoUseCase}
           rankingPriority={rankingPriority}
+          onChangeModality={(next) => {
+            setModality(next);
+            setActiveTab("recommended");
+            setSearchQuery("");
+          }}
           onChangeHardware={setHardware}
-          onChangeUseCase={setUseCase}
+          onChangeTextUseCase={setTextUseCase}
+          onChangeImageUseCase={setImageUseCase}
+          onChangeVideoUseCase={setVideoUseCase}
           onChangePriority={setRankingPriority}
         />
 
-        {/* Navigation Tabs + Single-Row Filter Bar */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-2 transition-colors dark:border-zinc-800/90 dark:bg-[#111114]">
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setActiveTab("recommended")}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                  activeTab === "recommended"
-                    ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
-                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                Recommended ({filteredRecommendations.length})
-              </button>
+        {/* TEXT / LLM DASHBOARD MODE */}
+        {modality === "text" && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-2 transition-colors dark:border-zinc-800/90 dark:bg-[#111114]">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("recommended")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                    activeTab === "recommended"
+                      ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
+                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                  Recommended ({filteredRecommendations.length})
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab("new_releases")}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                  activeTab === "new_releases"
-                    ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
-                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                }`}
-              >
-                <Flame className="h-3.5 w-3.5 text-cyan-400" />
-                New Releases ({models.length})
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("new_releases")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                    activeTab === "new_releases"
+                      ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
+                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <Flame className="h-3.5 w-3.5 text-cyan-400" />
+                  New Releases ({models.length})
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab("compare")}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                  activeTab === "compare"
-                    ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
-                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                }`}
-              >
-                <Scale className="h-3.5 w-3.5 text-emerald-400" />
-                Compare ({pinnedIds.length}/3)
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("compare")}
+                  className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                    activeTab === "compare"
+                      ? "bg-zinc-900 text-white shadow-sm dark:bg-zinc-800 dark:ring-1 dark:ring-zinc-700"
+                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <Scale className="h-3.5 w-3.5 text-emerald-400" />
+                  Compare ({pinnedIds.length}/3)
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 px-2 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  {fullGpuCount} Full GPU
+                </span>
+                <span>·</span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  {partialCount} Partial
+                </span>
+                <span>·</span>
+                <span className="text-zinc-700 dark:text-zinc-300">
+                  {models.length} Indexed
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 px-2 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-              <span className="text-emerald-700 dark:text-emerald-400">
-                {fullGpuCount} Full GPU
-              </span>
-              <span>·</span>
-              <span className="text-amber-700 dark:text-amber-400">
-                {partialCount} Partial
-              </span>
-              <span>·</span>
-              <span className="text-zinc-700 dark:text-zinc-300">
-                {models.length} Indexed
-              </span>
+            {activeTab === "recommended" && (
+              <>
+                <div className="flex flex-wrap items-center gap-2.5 lg:flex-nowrap">
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search models (Qwen, DeepSeek, Gemma, MoE)..."
+                      className="w-full rounded-lg border border-zinc-200 bg-white py-2 pr-3 pl-8 text-xs text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-100 dark:placeholder-zinc-500"
+                    />
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Uncensored / Abliterated filter"
+                    className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1 transition-colors dark:border-zinc-800 dark:bg-[#111114]"
+                  >
+                    <ShieldOff className="mx-1.5 h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "standard", label: "Standard" },
+                        { id: "uncensored", label: "Uncensored / Abliterated" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`uncensored-filter-${opt.id}`}
+                        onClick={() => setUncensoredFilter(opt.id)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                          uncensoredFilter === opt.id
+                            ? opt.id === "uncensored"
+                              ? "bg-fuchsia-500/15 text-fuchsia-800 ring-1 ring-fuchsia-500/40 dark:bg-fuchsia-600/30 dark:text-fuchsia-200 dark:ring-fuchsia-500/50"
+                              : "bg-zinc-900 text-white dark:bg-zinc-800"
+                            : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    aria-label="Architecture filter"
+                    value={archFilter}
+                    onChange={(e) => setArchFilter(e.target.value as ArchFilter)}
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-200"
+                  >
+                    <option value="all">All Arch</option>
+                    <option value="dense">Dense Only</option>
+                    <option value="moe">MoE Only</option>
+                  </select>
+
+                  <select
+                    aria-label="Fit status filter"
+                    value={fitFilter}
+                    onChange={(e) => setFitFilter(e.target.value as FitFilter)}
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-200"
+                  >
+                    <option value="all">All Fits</option>
+                    <option value="full_gpu">Full GPU Only</option>
+                    <option value="runnable">Runnable Only</option>
+                  </select>
+                </div>
+
+                {pinnedIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/40 bg-indigo-50 px-4 py-2.5 text-xs dark:bg-indigo-950/25">
+                    <div className="flex flex-wrap items-center gap-2 text-indigo-800 dark:text-indigo-200">
+                      <Scale className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>
+                        <strong>{pinnedIds.length}/3</strong> models pinned for
+                        side-by-side comparison
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPinnedIds([])}
+                        className="rounded-md px-2.5 py-1 text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("compare")}
+                        className="rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Open Comparison View
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-3.5">
+                  {filteredRecommendations.length === 0 ? (
+                    <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400">
+                      No models match the active filters. Try clearing your
+                      search or resetting filters.
+                    </div>
+                  ) : (
+                    filteredRecommendations.map((evaluated, index) => (
+                      <ModelCard
+                        key={evaluated.model.id}
+                        evaluated={evaluated}
+                        rank={index + 1}
+                        backend={hardware.backend}
+                        isPinned={pinnedIds.includes(evaluated.model.id)}
+                        canPinMore={pinnedIds.length < 3}
+                        isInstalledLocally={installedModelIds.has(
+                          evaluated.model.id
+                        )}
+                        onTogglePin={togglePin}
+                      />
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+
+            {activeTab === "new_releases" && (
+              <NewReleasesFeed
+                evaluatedModels={evaluatedAll}
+                meta={meta}
+                isSyncing={isSyncing}
+                pinnedIds={pinnedIds}
+                installedIds={installedModelIds}
+                onSync={handleRefreshModels}
+                onTogglePin={togglePin}
+              />
+            )}
+
+            {activeTab === "compare" && (
+              <CompareView
+                pinnedModels={pinnedModels}
+                topSuggestions={evaluatedAll}
+                onUnpin={togglePin}
+                onPinTopTwo={pinTopTwo}
+                onPinModel={togglePin}
+              />
+            )}
+          </div>
+        )}
+
+        {/* IMAGE GEN / VIDEO GEN DASHBOARD MODE */}
+        {modality !== "text" && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 transition-colors dark:border-zinc-800/90 dark:bg-[#111114]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                {modality === "image" ? (
+                  <ImageIcon className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                ) : (
+                  <Video className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                )}
+                <span>
+                  {modality === "image"
+                    ? "Local Image Generation Models"
+                    : "Local Video Generation Models"}{" "}
+                  ({filteredMedia.length})
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  {mediaFitsCount} Fits VRAM
+                </span>
+                <span>·</span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  {mediaOffloadCount} RAM Offload
+                </span>
+                <span>·</span>
+                <span className="text-zinc-700 dark:text-zinc-300">
+                  {evaluatedMediaAll.length} Indexed
+                </span>
+              </div>
+            </div>
+
+            {/* Clean Single-Row Filter Bar */}
+            <div className="flex flex-wrap items-center gap-2.5 lg:flex-nowrap">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={
+                    modality === "image"
+                      ? "Search image models (FLUX.2, Qwen-Image, Chroma1, SDXL)..."
+                      : "Search video models (Wan 2.2, HunyuanVideo, LTX-2.5, MiniMax)..."
+                  }
+                  className="w-full rounded-lg border border-zinc-200 bg-white py-2 pr-3 pl-8 text-xs text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-100 dark:placeholder-zinc-500"
+                />
+              </div>
+
+              <div
+                role="group"
+                aria-label="Uncensored filter"
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1 transition-colors dark:border-zinc-800 dark:bg-[#111114]"
+              >
+                <ShieldOff className="mx-1.5 h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "standard", label: "Standard" },
+                    { id: "uncensored", label: "Uncensored" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`uncensored-filter-${opt.id}`}
+                    onClick={() => setUncensoredFilter(opt.id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                      uncensoredFilter === opt.id
+                        ? opt.id === "uncensored"
+                          ? "bg-fuchsia-500/15 text-fuchsia-800 ring-1 ring-fuchsia-500/40 dark:bg-fuchsia-600/30 dark:text-fuchsia-200 dark:ring-fuchsia-500/50"
+                          : "bg-zinc-900 text-white dark:bg-zinc-800"
+                        : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="Fit status filter"
+                value={fitFilter}
+                onChange={(e) => setFitFilter(e.target.value as FitFilter)}
+                className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-200"
+              >
+                <option value="all">All Fits</option>
+                <option value="full_gpu">Fits VRAM Only</option>
+                <option value="runnable">Runnable Only</option>
+              </select>
+            </div>
+
+            <div className="space-y-3.5">
+              {filteredMedia.length === 0 ? (
+                <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400">
+                  No {modality} models match the active filters. Try resetting
+                  your search or fit filter.
+                </div>
+              ) : (
+                filteredMedia.map((evaluated, index) => (
+                  <MediaCard
+                    key={evaluated.model.id}
+                    evaluated={evaluated}
+                    rank={index + 1}
+                  />
+                ))
+              )}
             </div>
           </div>
-
-          {activeTab === "recommended" && (
-            <>
-              {/* Clean Single-Row Filter Bar on Desktop */}
-              <div className="flex flex-wrap items-center gap-2.5 lg:flex-nowrap">
-                <div className="relative min-w-[200px] flex-1">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search models (Qwen, DeepSeek, Gemma, MoE)..."
-                    className="w-full rounded-lg border border-zinc-200 bg-white py-2 pr-3 pl-8 text-xs text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-100 dark:placeholder-zinc-500"
-                  />
-                </div>
-
-                {/* All / Standard / Uncensored Toggle */}
-                <div
-                  role="group"
-                  aria-label="Uncensored / Abliterated filter"
-                  className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1 transition-colors dark:border-zinc-800 dark:bg-[#111114]"
-                >
-                  <ShieldOff className="mx-1.5 h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
-                  {(
-                    [
-                      { id: "all", label: "All" },
-                      { id: "standard", label: "Standard" },
-                      { id: "uncensored", label: "Uncensored / Abliterated" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`uncensored-filter-${opt.id}`}
-                      onClick={() => setUncensoredFilter(opt.id)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                        uncensoredFilter === opt.id
-                          ? opt.id === "uncensored"
-                            ? "bg-fuchsia-500/15 text-fuchsia-800 ring-1 ring-fuchsia-500/40 dark:bg-fuchsia-600/30 dark:text-fuchsia-200 dark:ring-fuchsia-500/50"
-                            : "bg-zinc-900 text-white dark:bg-zinc-800"
-                          : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Compact Arch & Fit Filters */}
-                <select
-                  aria-label="Architecture filter"
-                  value={archFilter}
-                  onChange={(e) => setArchFilter(e.target.value as ArchFilter)}
-                  className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-200"
-                >
-                  <option value="all">All Arch</option>
-                  <option value="dense">Dense Only</option>
-                  <option value="moe">MoE Only</option>
-                </select>
-
-                <select
-                  aria-label="Fit status filter"
-                  value={fitFilter}
-                  onChange={(e) => setFitFilter(e.target.value as FitFilter)}
-                  className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-800 outline-none transition-colors focus:border-indigo-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-200"
-                >
-                  <option value="all">All Fits</option>
-                  <option value="full_gpu">Full GPU Only</option>
-                  <option value="runnable">Runnable Only</option>
-                </select>
-              </div>
-
-              {/* Floating Pin Bar if 1+ pinned */}
-              {pinnedIds.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/40 bg-indigo-50 px-4 py-2.5 text-xs dark:bg-indigo-950/25">
-                  <div className="flex flex-wrap items-center gap-2 text-indigo-800 dark:text-indigo-200">
-                    <Scale className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>
-                      <strong>{pinnedIds.length}/3</strong> models pinned for
-                      side-by-side comparison
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPinnedIds([])}
-                      className="rounded-md px-2.5 py-1 text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-                    >
-                      Clear
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("compare")}
-                      className="rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:bg-indigo-500"
-                    >
-                      Open Comparison View
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Model List */}
-              <div className="space-y-3.5">
-                {filteredRecommendations.length === 0 ? (
-                  <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-xs text-zinc-600 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400">
-                    No models match the active filters. Try clearing your search
-                    or resetting filters.
-                  </div>
-                ) : (
-                  filteredRecommendations.map((evaluated, index) => (
-                    <ModelCard
-                      key={evaluated.model.id}
-                      evaluated={evaluated}
-                      rank={index + 1}
-                      backend={hardware.backend}
-                      isPinned={pinnedIds.includes(evaluated.model.id)}
-                      canPinMore={pinnedIds.length < 3}
-                      isInstalledLocally={installedModelIds.has(
-                        evaluated.model.id
-                      )}
-                      onTogglePin={togglePin}
-                    />
-                  ))
-                )}
-              </div>
-            </>
-          )}
-
-          {activeTab === "new_releases" && (
-            <NewReleasesFeed
-              evaluatedModels={evaluatedAll}
-              meta={meta}
-              isSyncing={isSyncing}
-              pinnedIds={pinnedIds}
-              installedIds={installedModelIds}
-              onSync={handleRefreshModels}
-              onTogglePin={togglePin}
-            />
-          )}
-
-          {activeTab === "compare" && (
-            <CompareView
-              pinnedModels={pinnedModels}
-              topSuggestions={evaluatedAll}
-              onUnpin={togglePin}
-              onPinTopTwo={pinTopTwo}
-              onPinModel={togglePin}
-            />
-          )}
-        </div>
+        )}
       </main>
     </div>
   );
